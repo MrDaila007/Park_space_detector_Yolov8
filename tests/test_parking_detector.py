@@ -1,5 +1,6 @@
 """Unit tests for parking_detector helpers (no GUI / video loop)."""
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,9 @@ class TestParkingPersistence:
         path = tmp_path / "spaces.json"
         data = [[(0, 0), (1, 0), (1, 1), (0, 1)]]
         pd.save_parking_spaces(data, str(path))
-        assert pd.load_parking_spaces(str(path)) == data
+        # JSON stores coordinates as lists, not tuples
+        expected = json.loads(json.dumps(data))
+        assert pd.load_parking_spaces(str(path)) == expected
 
     def test_load_missing_returns_empty(self, tmp_path: Path):
         assert pd.load_parking_spaces(str(tmp_path / "nope.json")) == []
