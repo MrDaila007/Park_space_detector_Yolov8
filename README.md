@@ -34,7 +34,13 @@ Park_space_detector_Yolov8/
 ├── scripts/
 │   ├── install.sh               # Setup helper
 │   └── switch_device.sh         # Toggle CPU/CUDA/auto in config
+├── tests/
+│   ├── conftest.py              # Shared pytest fixtures
+│   └── test_parking_detector.py # Unit tests
+├── .github/workflows/ci.yml     # CI (pytest on Ubuntu)
 ├── requirements.txt
+├── requirements-dev.txt         # pytest (local + CI)
+├── pytest.ini
 └── README.md
 ```
 
@@ -52,6 +58,17 @@ pip install -r requirements.txt
 cd src
 python parking_detector.py
 ```
+
+From the repository root you can also run: `python src/parking_detector.py`.
+
+### Tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -v
+```
+
+Tests run on every push and pull request to `main` via GitHub Actions (see `.github/workflows/ci.yml`).
 
 ### 3. Video source
 

@@ -363,248 +363,258 @@ def check_parking_spaces(parking_spaces, detections, tracked_objects, threshold,
     return states
 
 
-config = load_config(CONFIG_FILE)
-universal_detection = config.get("universal_detection", True)
-occupancy_threshold = config.get("occupancy_threshold", 0.6)
-uncertainty_threshold = config.get("uncertainty_threshold", 0.3)
-uncertainty_time_threshold = config.get("uncertainty_time_threshold", 3.0)
-frequent_detection_threshold = config.get("frequent_detection_threshold", 10)
-frequent_detection_window = config.get("frequent_detection_window", 10.0)
-tracked_objects = config.get("tracked_objects", [2, 67])
+def main():
+    global debug_mode, edit_mode, delete_mode, editing_space_index, current_parking_space
+    global parking_spaces, tracked_objects, universal_detection
+    global occupancy_threshold, uncertainty_threshold, uncertainty_time_threshold
+    global frequent_detection_threshold, frequent_detection_window
 
-device = get_device(config)
+    config = load_config(CONFIG_FILE)
+    universal_detection = config.get("universal_detection", True)
+    occupancy_threshold = config.get("occupancy_threshold", 0.6)
+    uncertainty_threshold = config.get("uncertainty_threshold", 0.3)
+    uncertainty_time_threshold = config.get("uncertainty_time_threshold", 3.0)
+    frequent_detection_threshold = config.get("frequent_detection_threshold", 10)
+    frequent_detection_window = config.get("frequent_detection_window", 10.0)
+    tracked_objects = config.get("tracked_objects", [2, 67])
 
-model = YOLO(MODEL_FILE, verbose=False)
-model.to(device)
+    device = get_device(config)
 
-parking_spaces = load_parking_spaces(PARKING_FILE)
+    model = YOLO(MODEL_FILE, verbose=False)
+    model.to(device)
 
-video_path = '/path/to/your/video.mp4'
-# video_path = 'http://<camera-host>/webcam/?action=stream'
-cap = cv2.VideoCapture(video_path)
+    parking_spaces = load_parking_spaces(PARKING_FILE)
 
-if not cap.isOpened():
-    print("Failed to open video stream.")
-    exit(1)
+    video_path = '/path/to/your/video.mp4'
+    # video_path = 'http://<camera-host>/webcam/?action=stream'
+    cap = cv2.VideoCapture(video_path)
 
-cv2.namedWindow("Parking Detection")
-cv2.setMouseCallback("Parking Detection", draw_parking_space)
+    if not cap.isOpened():
+        print("Failed to open video stream.")
+        exit(1)
 
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-        continue
+    cv2.namedWindow("Parking Detection")
+    cv2.setMouseCallback("Parking Detection", draw_parking_space)
 
-    results = model(frame, verbose=False)
-    detections = results[0].boxes.data.cpu().numpy() if results[0].boxes else []
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            continue
+    
+        results = model(frame, verbose=False)
+        detections = results[0].boxes.data.cpu().numpy() if results[0].boxes else []
+    
+        space_states = []
+    
+        if debug_mode:
+            for det in detections:
+                x1, y1, x2, y2, conf, cls = map(int, det[:6])
+                label = f"{model.names[cls]} {conf:.2f}"
+                color = (255, 255, 0) if cls in tracked_objects else (0, 255, 255)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                cv2.putText(frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    
+        if not debug_mode:
+            space_states = check_parking_spaces(parking_spaces, detections, tracked_objects,
+                                              occupancy_threshold, uncertainty_threshold,
+                                              universal_detection, uncertainty_tracking,
+                                              uncertainty_time_threshold, free_time_tracking,
+                                              occupied_time_tracking, frequent_detection_threshold,
+                                              frequent_detection_window)
+    
+            for i, space in enumerate(parking_spaces):
+                if len(space) == 4:
+                    pts = np.array(space, np.int32).reshape((-1, 1, 2))
+    
+                    if edit_mode and i == editing_space_index:
+                        color = (255, 0, 255)  # Magenta: space being edited
+                        label = "EDITING"
+                    elif delete_mode:
+                        color = (0, 165, 255)  # Orange: delete mode
+                        label = "DELETE"
+                    else:
+                        if space_states[i] == 'occupied':
+                            color = (0, 0, 255)  # Red: occupied
+                            if i in occupied_time_tracking:
+                                current_occupied_time = time.time() - occupied_time_tracking[i]['occupied_start_time']
+                                total_occupied_time = occupied_time_tracking[i]['total_occupied_time'] + current_occupied_time
+                                formatted_time = format_time(total_occupied_time)
+                                label = f"Occupied ({formatted_time})"
+                            else:
+                                label = "Occupied"
+                        elif space_states[i] == 'frequent_detection':
+                            color = (255, 0, 255)  # Magenta: frequent hits
+                            if i in detection_history:
+                                detections_count = len(detection_history[i])
+                                label = f"Frequent ({detections_count})"
+                            else:
+                                label = "Frequent Detection"
+                        elif space_states[i] == 'uncertain_occupied':
+                            color = (0, 100, 255)  # Orange-red: probably occupied
+                            label = "Probably Occupied"
+                        elif space_states[i] == 'uncertain':
+                            color = (0, 255, 255)  # Yellow: uncertain
+                            if i in uncertainty_tracking:
+                                time_in_uncertainty = time.time() - uncertainty_tracking[i]['start_time']
+                                label = f"Uncertain ({time_in_uncertainty:.1f}s)"
+                            else:
+                                label = "Uncertain"
+                        else:  # 'free'
+                            color = (0, 255, 0)  # Green: free
+                            if i in free_time_tracking:
+                                current_free_time = time.time() - free_time_tracking[i]['free_start_time']
+                                total_free_time = free_time_tracking[i]['total_free_time'] + current_free_time
+                                formatted_time = format_time(total_free_time)
+                                label = f"Free ({formatted_time})"
+                            else:
+                                label = "Free"
+    
+                    cv2.polylines(frame, [pts], isClosed=True, color=color, thickness=2)
+                    cv2.putText(frame, label, (space[0][0], space[0][1] - 10),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    
+        if edit_mode and current_parking_space:
+            for i, point in enumerate(current_parking_space):
+                cv2.circle(frame, point, 5, (255, 0, 255), -1)
+                cv2.putText(frame, str(i+1), (point[0]+10, point[1]-10),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 2)
+            if len(current_parking_space) > 1:
+                pts = np.array(current_parking_space, np.int32).reshape((-1, 1, 2))
+                cv2.polylines(frame, [pts], isClosed=False, color=(255, 0, 255), thickness=2)
+    
+        if not debug_mode and not edit_mode and not delete_mode and current_parking_space:
+            for i, point in enumerate(current_parking_space):
+                cv2.circle(frame, point, 5, (0, 255, 255), -1)
+                cv2.putText(frame, str(i+1), (point[0]+10, point[1]-10),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
+            if len(current_parking_space) > 1:
+                pts = np.array(current_parking_space, np.int32).reshape((-1, 1, 2))
+                cv2.polylines(frame, [pts], isClosed=False, color=(0, 255, 255), thickness=2)
+    
+        info_text = []
+        if debug_mode:
+            info_text.append("DEBUG MODE - Click on objects to track")
+        elif edit_mode:
+            info_text.append("EDIT MODE - Click on parking space to edit")
+            if editing_space_index != -1:
+                info_text.append(f"Editing space {editing_space_index}")
+        elif delete_mode:
+            info_text.append("DELETE MODE - Click on parking space to delete")
+        else:
+            info_text.append("NORMAL MODE - Click to create parking spaces")
+    
+        detection_mode = "Universal (All Objects)" if universal_detection else "Cars Only"
+        info_text.append(f"Detection: {detection_mode}")
+        info_text.append(f"Device: {device.upper()}")
+        info_text.append(f"Occupancy threshold: {occupancy_threshold*100:.0f}%")
+        info_text.append(f"Uncertainty threshold: {uncertainty_threshold*100:.0f}%")
+    
+        if not debug_mode and space_states:
+            occupied_count = sum(1 for state in space_states if state == 'occupied')
+            uncertain_count = sum(1 for state in space_states if state in ['uncertain', 'uncertain_occupied'])
+            frequent_count = sum(1 for state in space_states if state == 'frequent_detection')
+            free_count = sum(1 for state in space_states if state == 'free')
+            info_text.append(f"Spaces: {occupied_count} occupied, {uncertain_count} uncertain, {frequent_count} frequent, {free_count} free")
+    
+            current_time = time.time()
+            free_times = []
+            occupied_times = []
+    
+            if free_time_tracking:
+                for space_idx, tracking_data in free_time_tracking.items():
+                    if space_idx < len(space_states) and space_states[space_idx] == 'free':
+                        current_free_time = current_time - tracking_data['free_start_time']
+                        total_free_time = tracking_data['total_free_time'] + current_free_time
+                        free_times.append(total_free_time)
+    
+            if occupied_time_tracking:
+                for space_idx, tracking_data in occupied_time_tracking.items():
+                    if space_idx < len(space_states) and space_states[space_idx] == 'occupied':
+                        current_occupied_time = current_time - tracking_data['occupied_start_time']
+                        total_occupied_time = tracking_data['total_occupied_time'] + current_occupied_time
+                        occupied_times.append(total_occupied_time)
+    
+            if free_times:
+                avg_free_time = sum(free_times) / len(free_times)
+                max_free_time = max(free_times)
+                avg_formatted = format_time(avg_free_time)
+                max_formatted = format_time(max_free_time)
+                info_text.append(f"Free: avg {avg_formatted}, max {max_formatted}")
+    
+            if occupied_times:
+                avg_occupied_time = sum(occupied_times) / len(occupied_times)
+                max_occupied_time = max(occupied_times)
+                avg_formatted = format_time(avg_occupied_time)
+                max_formatted = format_time(max_occupied_time)
+                info_text.append(f"Occupied: avg {avg_formatted}, max {max_formatted}")
+        else:
+            info_text.append(f"Total spaces: {len(parking_spaces)}")
+    
+        info_text.append("Keys: D=Debug, E=Edit, R=Delete, U=Universal, S=Save, C=Clear, Q=Quit")
+    
+        y_offset = 30
+        for i, text in enumerate(info_text):
+            cv2.putText(frame, text, (10, y_offset + i * 25),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            cv2.putText(frame, text, (10, y_offset + i * 25),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1)
+    
+        cv2.imshow("Parking Detection", frame)
+        cv2.setMouseCallback("Parking Detection", draw_parking_space, param={'detections': detections})
+    
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("q"):
+            print("Exiting...")
+            break
+        elif key == ord("d"):
+            debug_mode = not debug_mode
+            edit_mode = False
+            delete_mode = False
+            editing_space_index = -1
+            current_parking_space = []
+            print(f"Debug: {'ON' if debug_mode else 'OFF'}")
+        elif key == ord("e"):
+            edit_mode = not edit_mode
+            debug_mode = False
+            delete_mode = False
+            editing_space_index = -1
+            current_parking_space = []
+            print(f"Edit: {'ON' if edit_mode else 'OFF'}")
+        elif key == ord("r"):
+            delete_mode = not delete_mode
+            debug_mode = False
+            edit_mode = False
+            editing_space_index = -1
+            current_parking_space = []
+            print(f"Delete: {'ON' if delete_mode else 'OFF'}")
+        elif key == ord("s"):
+            save_parking_spaces(parking_spaces, PARKING_FILE)
+            print("Saved")
+        elif key == ord("u"):
+            universal_detection = not universal_detection
+            uncertainty_tracking.clear()
+            free_time_tracking.clear()
+            occupied_time_tracking.clear()
+            detection_history.clear()
+            frequent_detection_tracking.clear()
+            print(f"Detection: {'Universal' if universal_detection else 'Cars only'}")
+        elif key == ord("c"):
+            debug_mode = False
+            edit_mode = False
+            delete_mode = False
+            editing_space_index = -1
+            current_parking_space = []
+            uncertainty_tracking.clear()
+            free_time_tracking.clear()
+            occupied_time_tracking.clear()
+            detection_history.clear()
+            frequent_detection_tracking.clear()
+            print("Reset")
 
-    space_states = []
+    cap.release()
+    cv2.destroyAllWindows()
 
-    if debug_mode:
-        for det in detections:
-            x1, y1, x2, y2, conf, cls = map(int, det[:6])
-            label = f"{model.names[cls]} {conf:.2f}"
-            color = (255, 255, 0) if cls in tracked_objects else (0, 255, 255)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-            cv2.putText(frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
 
-    if not debug_mode:
-        space_states = check_parking_spaces(parking_spaces, detections, tracked_objects,
-                                          occupancy_threshold, uncertainty_threshold,
-                                          universal_detection, uncertainty_tracking,
-                                          uncertainty_time_threshold, free_time_tracking,
-                                          occupied_time_tracking, frequent_detection_threshold,
-                                          frequent_detection_window)
-
-        for i, space in enumerate(parking_spaces):
-            if len(space) == 4:
-                pts = np.array(space, np.int32).reshape((-1, 1, 2))
-
-                if edit_mode and i == editing_space_index:
-                    color = (255, 0, 255)  # Magenta: space being edited
-                    label = "EDITING"
-                elif delete_mode:
-                    color = (0, 165, 255)  # Orange: delete mode
-                    label = "DELETE"
-                else:
-                    if space_states[i] == 'occupied':
-                        color = (0, 0, 255)  # Red: occupied
-                        if i in occupied_time_tracking:
-                            current_occupied_time = time.time() - occupied_time_tracking[i]['occupied_start_time']
-                            total_occupied_time = occupied_time_tracking[i]['total_occupied_time'] + current_occupied_time
-                            formatted_time = format_time(total_occupied_time)
-                            label = f"Occupied ({formatted_time})"
-                        else:
-                            label = "Occupied"
-                    elif space_states[i] == 'frequent_detection':
-                        color = (255, 0, 255)  # Magenta: frequent hits
-                        if i in detection_history:
-                            detections_count = len(detection_history[i])
-                            label = f"Frequent ({detections_count})"
-                        else:
-                            label = "Frequent Detection"
-                    elif space_states[i] == 'uncertain_occupied':
-                        color = (0, 100, 255)  # Orange-red: probably occupied
-                        label = "Probably Occupied"
-                    elif space_states[i] == 'uncertain':
-                        color = (0, 255, 255)  # Yellow: uncertain
-                        if i in uncertainty_tracking:
-                            time_in_uncertainty = time.time() - uncertainty_tracking[i]['start_time']
-                            label = f"Uncertain ({time_in_uncertainty:.1f}s)"
-                        else:
-                            label = "Uncertain"
-                    else:  # 'free'
-                        color = (0, 255, 0)  # Green: free
-                        if i in free_time_tracking:
-                            current_free_time = time.time() - free_time_tracking[i]['free_start_time']
-                            total_free_time = free_time_tracking[i]['total_free_time'] + current_free_time
-                            formatted_time = format_time(total_free_time)
-                            label = f"Free ({formatted_time})"
-                        else:
-                            label = "Free"
-
-                cv2.polylines(frame, [pts], isClosed=True, color=color, thickness=2)
-                cv2.putText(frame, label, (space[0][0], space[0][1] - 10),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-
-    if edit_mode and current_parking_space:
-        for i, point in enumerate(current_parking_space):
-            cv2.circle(frame, point, 5, (255, 0, 255), -1)
-            cv2.putText(frame, str(i+1), (point[0]+10, point[1]-10),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 2)
-        if len(current_parking_space) > 1:
-            pts = np.array(current_parking_space, np.int32).reshape((-1, 1, 2))
-            cv2.polylines(frame, [pts], isClosed=False, color=(255, 0, 255), thickness=2)
-
-    if not debug_mode and not edit_mode and not delete_mode and current_parking_space:
-        for i, point in enumerate(current_parking_space):
-            cv2.circle(frame, point, 5, (0, 255, 255), -1)
-            cv2.putText(frame, str(i+1), (point[0]+10, point[1]-10),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
-        if len(current_parking_space) > 1:
-            pts = np.array(current_parking_space, np.int32).reshape((-1, 1, 2))
-            cv2.polylines(frame, [pts], isClosed=False, color=(0, 255, 255), thickness=2)
-
-    info_text = []
-    if debug_mode:
-        info_text.append("DEBUG MODE - Click on objects to track")
-    elif edit_mode:
-        info_text.append("EDIT MODE - Click on parking space to edit")
-        if editing_space_index != -1:
-            info_text.append(f"Editing space {editing_space_index}")
-    elif delete_mode:
-        info_text.append("DELETE MODE - Click on parking space to delete")
-    else:
-        info_text.append("NORMAL MODE - Click to create parking spaces")
-
-    detection_mode = "Universal (All Objects)" if universal_detection else "Cars Only"
-    info_text.append(f"Detection: {detection_mode}")
-    info_text.append(f"Device: {device.upper()}")
-    info_text.append(f"Occupancy threshold: {occupancy_threshold*100:.0f}%")
-    info_text.append(f"Uncertainty threshold: {uncertainty_threshold*100:.0f}%")
-
-    if not debug_mode and space_states:
-        occupied_count = sum(1 for state in space_states if state == 'occupied')
-        uncertain_count = sum(1 for state in space_states if state in ['uncertain', 'uncertain_occupied'])
-        frequent_count = sum(1 for state in space_states if state == 'frequent_detection')
-        free_count = sum(1 for state in space_states if state == 'free')
-        info_text.append(f"Spaces: {occupied_count} occupied, {uncertain_count} uncertain, {frequent_count} frequent, {free_count} free")
-
-        current_time = time.time()
-        free_times = []
-        occupied_times = []
-
-        if free_time_tracking:
-            for space_idx, tracking_data in free_time_tracking.items():
-                if space_idx < len(space_states) and space_states[space_idx] == 'free':
-                    current_free_time = current_time - tracking_data['free_start_time']
-                    total_free_time = tracking_data['total_free_time'] + current_free_time
-                    free_times.append(total_free_time)
-
-        if occupied_time_tracking:
-            for space_idx, tracking_data in occupied_time_tracking.items():
-                if space_idx < len(space_states) and space_states[space_idx] == 'occupied':
-                    current_occupied_time = current_time - tracking_data['occupied_start_time']
-                    total_occupied_time = tracking_data['total_occupied_time'] + current_occupied_time
-                    occupied_times.append(total_occupied_time)
-
-        if free_times:
-            avg_free_time = sum(free_times) / len(free_times)
-            max_free_time = max(free_times)
-            avg_formatted = format_time(avg_free_time)
-            max_formatted = format_time(max_free_time)
-            info_text.append(f"Free: avg {avg_formatted}, max {max_formatted}")
-
-        if occupied_times:
-            avg_occupied_time = sum(occupied_times) / len(occupied_times)
-            max_occupied_time = max(occupied_times)
-            avg_formatted = format_time(avg_occupied_time)
-            max_formatted = format_time(max_occupied_time)
-            info_text.append(f"Occupied: avg {avg_formatted}, max {max_formatted}")
-    else:
-        info_text.append(f"Total spaces: {len(parking_spaces)}")
-
-    info_text.append("Keys: D=Debug, E=Edit, R=Delete, U=Universal, S=Save, C=Clear, Q=Quit")
-
-    y_offset = 30
-    for i, text in enumerate(info_text):
-        cv2.putText(frame, text, (10, y_offset + i * 25),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        cv2.putText(frame, text, (10, y_offset + i * 25),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1)
-
-    cv2.imshow("Parking Detection", frame)
-    cv2.setMouseCallback("Parking Detection", draw_parking_space, param={'detections': detections})
-
-    key = cv2.waitKey(1) & 0xFF
-    if key == ord("q"):
-        print("Exiting...")
-        break
-    elif key == ord("d"):
-        debug_mode = not debug_mode
-        edit_mode = False
-        delete_mode = False
-        editing_space_index = -1
-        current_parking_space = []
-        print(f"Debug: {'ON' if debug_mode else 'OFF'}")
-    elif key == ord("e"):
-        edit_mode = not edit_mode
-        debug_mode = False
-        delete_mode = False
-        editing_space_index = -1
-        current_parking_space = []
-        print(f"Edit: {'ON' if edit_mode else 'OFF'}")
-    elif key == ord("r"):
-        delete_mode = not delete_mode
-        debug_mode = False
-        edit_mode = False
-        editing_space_index = -1
-        current_parking_space = []
-        print(f"Delete: {'ON' if delete_mode else 'OFF'}")
-    elif key == ord("s"):
-        save_parking_spaces(parking_spaces, PARKING_FILE)
-        print("Saved")
-    elif key == ord("u"):
-        universal_detection = not universal_detection
-        uncertainty_tracking.clear()
-        free_time_tracking.clear()
-        occupied_time_tracking.clear()
-        detection_history.clear()
-        frequent_detection_tracking.clear()
-        print(f"Detection: {'Universal' if universal_detection else 'Cars only'}")
-    elif key == ord("c"):
-        debug_mode = False
-        edit_mode = False
-        delete_mode = False
-        editing_space_index = -1
-        current_parking_space = []
-        uncertainty_tracking.clear()
-        free_time_tracking.clear()
-        occupied_time_tracking.clear()
-        detection_history.clear()
-        frequent_detection_tracking.clear()
-        print("Reset")
-
-cap.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()
