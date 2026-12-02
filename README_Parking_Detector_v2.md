@@ -17,7 +17,7 @@ Computer vision demo for monitoring parking spaces in (near) real time. Uses YOL
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.10+ (3.11 recommended)
 - NVIDIA GPU optional (CUDA speeds up inference)
 - OpenCV 4.x
 - 4 GB+ RAM
@@ -41,17 +41,11 @@ The `yolov8n.pt` weights are downloaded automatically on first Ultralytics run i
 ## Usage
 
 ```bash
-cd src
-python parking_detector.py
+python src/parking_detector.py --video /path/to/video.mp4
+python src/parking_detector.py --video 0  # webcam
 ```
 
-Set the video source in `parking_detector.py`:
-
-```python
-video_path = '/path/to/your/video.mp4'  # file
-# video_path = 0                        # webcam
-# video_path = 'http://camera/stream'   # IP / MJPEG
-```
+Alternatively, set `video` in `config/settings.json`. CLI options `--video`, `--config`, `--model`, and `--device` override config values; a source is mandatory.
 
 ## Operating modes
 
@@ -79,7 +73,7 @@ All detections are drawn. Click a detection to append its class id to `tracked_o
 | `E` | Toggle edit mode |
 | `R` | Toggle delete mode |
 | `U` | Toggle universal vs. filtered classes |
-| `S` | Save `data/parking_spaces.json` |
+| `S` | Save current config and `data/parking_spaces.json` |
 | `C` | Reset modes and internal trackers |
 | `Q` | Quit |
 

@@ -15,7 +15,7 @@
 
 ### Capabilities
 
-Parking Detector v2.0 is a computer vision application for monitoring parking spaces in real time. It uses YOLO (Ultralytics YOLOv8) for object detection and overlap-based rules (with optional uncertainty timing and frequent-hit logic) to classify each configured polygon.
+Parking Detector v2.0 is a computer vision application for monitoring parking spaces in real time. It uses YOLO (Ultralytics YOLOv8) for object detection and overlap-based rules (with optional uncertainty timing and repeated-partial-overlap detection) to classify each configured polygon.
 
 #### Highlights
 
@@ -66,14 +66,14 @@ Parking Detector v2.0 is a computer vision application for monitoring parking sp
 
 **Minimum**
 
-- Python 3.8+
+- Python 3.10+
 - 4 GB RAM
 - OpenCV 4.x
 - ~2 GB free disk (weights + dependencies)
 
 **Recommended**
 
-- Python 3.9+
+- Python 3.11 recommended
 - 8 GB+ RAM
 - NVIDIA GPU with a working CUDA stack
 - SSD
@@ -87,32 +87,38 @@ Parking Detector v2.0 is a computer vision application for monitoring parking sp
 ### Install dependencies
 
 ```bash
-pip install -r requirements.txt
-
-# Or manually
-pip install opencv-python numpy ultralytics torch torchvision Pillow
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
+
+`scripts/install.sh` provides the same setup interactively and uses paths relative to its own location, so it can be launched from any working directory.
 
 ### First-time setup
 
 1. YOLO weights download when Ultralytics first needs them.
 2. `config/settings.json` is created on first run if missing (see `load_config` in code).
-3. Set `video_path` in `src/parking_detector.py`.
+3. Pass `--video` or set the config field `video`; there is intentionally no hard-coded fallback source.
 
 ## Usage
 
 ### Run
 
 ```bash
-cd src
-python parking_detector.py
+python src/parking_detector.py --video /path/to/video.mp4
+python src/parking_detector.py --video 0 --device cpu
+python src/parking_detector.py --video rtsp://camera/stream --model models/yolov8n.pt
 ```
+
+Options are `--video`, `--config`, `--model`, and `--device {auto,cpu,cuda}`. CLI values override config. The default config is `config/settings.json`, and the default model is `models/yolov8n.pt`. A numeric video string such as `"0"` is converted to a camera index. If neither CLI nor config supplies a source, argparse reports the problem.
+
+Files loop at EOF. Camera/network sources do not seek to frame zero: read/open failures trigger at most three reconnects with exponential backoff. `main()` returns `0` on normal exit and `1` on managed runtime failures; captures and OpenCV windows are cleaned up in `finally`.
 
 ### Create spaces
 
 1. Start the app and wait until frames appear.
 2. Click four corners for each parking polygon.
-3. Press `S` to save to `data/parking_spaces.json`.
+3. Press `S` to atomically save both `data/parking_spaces.json` and the active config.
 
 ### Edit spaces
 
@@ -152,7 +158,7 @@ format_time(90000)   # "1d 1.0h"
 
 ### `check_frequent_detections(space_idx, current_time, threshold, window)`
 
-Returns whether a space has accumulated enough timestamps inside the sliding window.
+Returns whether a space has accumulated enough repeated entries into the partial-overlap band inside the sliding window.
 
 **Parameters**
 
@@ -181,19 +187,22 @@ Core occupancy classification for all polygons in one frame.
 - `uncertainty_time_threshold` (float): seconds for “probably occupied”
 - `free_time_tracking` (dict): mutable free-time stats
 - `occupied_time_tracking` (dict): mutable occupied-time stats
-- `frequent_detection_threshold` (int): frequent-hit count
-- `frequent_detection_window` (float): frequent-hit window (seconds)
+- `frequent_detection_threshold` (int): required repeated partial-overlap entries
+- `frequent_detection_window` (float): window for those entries (seconds)
 
 **Returns**
 
 - `list`: per-space state strings (`'free'`, `'occupied'`, `'uncertain'`, …)
 
-### Config helpers
+### Runtime and config helpers
 
-- `save_config(config, file)` — write JSON settings
-- `load_config(file)` — read or create defaults
-- `save_parking_spaces(spaces, file)` — write polygons
-- `load_parking_spaces(file)` — read polygons
+- `main(argv=None)` — parse CLI, run the application, and return a process-style status code
+- `VideoReader(source, ...)` — file looping and bounded stream reconnects
+- `validate_config(config)` — raise `ConfigError` for invalid types or ranges
+- `save_config(config, file)` — atomically write UTF-8 JSON settings using a temp file and `os.replace`
+- `load_config(file)` — read and validate settings, merging missing fields with defaults
+- `save_parking_spaces(spaces, file)` — atomically write UTF-8 JSON polygons
+- `load_parking_spaces(file)` — read polygons, returning `[]` only when the file is absent
 
 ## Configuration
 
@@ -201,13 +210,18 @@ Core occupancy classification for all polygons in one frame.
 
 ```json
 {
+  "video": null,
+  "model": null,
   "universal_detection": true,
   "occupancy_threshold": 0.6,
   "uncertainty_threshold": 0.3,
+  "confidence_threshold": 0.25,
   "uncertainty_time_threshold": 3.0,
   "frequent_detection_threshold": 10,
   "frequent_detection_window": 10.0,
-  "tracked_objects": [2, 67]
+  "tracked_objects": [2, 67],
+  "force_cpu": false,
+  "device": "auto"
 }
 ```
 
@@ -215,25 +229,31 @@ Core occupancy classification for all polygons in one frame.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
+| `video` | string/int/null | null | File, URL, camera index, or CLI-supplied source |
+| `model` | string/null | null | Weights path; null uses `models/yolov8n.pt` |
 | `universal_detection` | bool | true | Use all classes vs. `tracked_objects` only |
 | `occupancy_threshold` | float | 0.6 | Occupied if overlap / area ≥ this |
-| `uncertainty_threshold` | float | 0.3 | Uncertain band starts at this ratio |
-| `uncertainty_time_threshold` | float | 3.0 | Seconds before uncertain → probably occupied |
-| `frequent_detection_threshold` | int | 10 | Hits required in the window |
-| `frequent_detection_window` | float | 10.0 | Window (seconds) for frequent hits |
-| `tracked_objects` | list | [2, 67] | COCO ids when filtered mode is on |
+| `uncertainty_threshold` | float | 0.3 | Partial-overlap band starts here; must not exceed occupancy threshold |
+| `confidence_threshold` | float | 0.25 | YOLO inference confidence filter, from 0 through 1 |
+| `uncertainty_time_threshold` | float | 3.0 | Positive seconds before uncertain → probably occupied |
+| `frequent_detection_threshold` | int | 10 | Positive count of repeated entries into partial overlap |
+| `frequent_detection_window` | float | 10.0 | Positive window (seconds) for those repeated entries |
+| `tracked_objects` | list | [2, 67] | Non-negative integer COCO ids when filtered mode is on |
+| `force_cpu` | bool | false | Force CPU regardless of CUDA availability |
+| `device` | string | auto | One of `auto`, `cpu`, `cuda` |
 
-### Video source (`src/parking_detector.py`)
+Validation enforces `0 <= uncertainty_threshold <= occupancy_threshold <= 1`, confidence in `[0, 1]`, positive timing/window/count values, valid devices, and integer tracked class IDs.
 
-```python
-video_path = '/path/to/your/video.mp4'
+### Video source
 
-video_path = 0  # first webcam
-
-video_path = 'http://192.168.1.100:8080/video'
-
-video_path = 'rtsp://user:password@ip:port/stream'
+```bash
+python src/parking_detector.py --video /path/to/video.mp4
+python src/parking_detector.py --video 0
+python src/parking_detector.py --video http://192.168.1.100:8080/video
+python src/parking_detector.py --video rtsp://camera/stream
 ```
+
+The same values can be assigned to `video` in JSON. CLI `--video` takes precedence.
 
 ### Device selection
 

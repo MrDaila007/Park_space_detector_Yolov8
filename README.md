@@ -10,7 +10,7 @@ A computer vision app for real-time parking space monitoring. It uses YOLOv8 (Ul
 - **Interactive polygons** — click four corners per space; visual feedback while drawing
 - **Edit and delete modes** — adjust or remove spaces without editing JSON by hand
 - **Uncertainty and timing** — borderline overlap states and dwell time before “probably occupied”
-- **Frequent detections** — treat noisy partial overlaps as occupied when hits spike in a window
+- **Frequent detections** — flag repeated entries into the partial-overlap band within a time window
 - **Free / occupied time stats** — rolling totals shown on the overlay
 - **JSON configuration** — thresholds and device selection in `config/settings.json`
 - **CPU / CUDA / auto** — configurable inference device
@@ -48,42 +48,54 @@ Park_space_detector_Yolov8/
 
 ### 1. Install dependencies
 
+Python 3.10+ is supported; Python 3.11 is recommended. A virtual environment keeps the installation isolated:
+
 ```bash
-pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Run
 
 ```bash
-cd src
-python parking_detector.py
+python src/parking_detector.py --video /path/to/video.mp4
 ```
 
-From the repository root you can also run: `python src/parking_detector.py`.
+Use `--video 0` for the first camera, or an RTSP/HTTP URL for a network stream. The source must come from `--video` or the `video` field in the config; otherwise the CLI exits with an explanatory error.
+
+All runtime options:
+
+```text
+--video SOURCE   Video file, stream URL, or camera index
+--config PATH    Settings JSON (default: config/settings.json)
+--model PATH     YOLO weights (default: models/yolov8n.pt)
+--device DEVICE  auto, cpu, or cuda
+```
+
+CLI values override the corresponding config values. Local files loop at EOF. Cameras and network streams are never rewound; failed reads use a limited reconnect sequence with exponential backoff.
 
 ### Tests
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
 pytest -v
 ```
 
 Tests run on every push and pull request to `main` via GitHub Actions (see `.github/workflows/ci.yml`).
 
-### 3. Video source
+### 3. Video source in config
 
-Edit `video_path` in `src/parking_detector.py`:
+Instead of `--video`, set `video` in `config/settings.json`:
 
-```python
-# Local file
-video_path = '/path/to/your/video.mp4'
-
-# Webcam
-video_path = 0
-
-# IP camera / MJPEG
-video_path = 'http://your-camera-ip/stream'
+```json
+{
+  "video": "/path/to/video.mp4",
+  "model": null
+}
 ```
+
+Use `0` for a camera or `"rtsp://camera/stream"` for a network stream. A `null` model selects the project default `models/yolov8n.pt`.
 
 ### 4. Device settings (`config/settings.json`)
 
@@ -122,7 +134,7 @@ video_path = 'http://your-camera-ip/stream'
 | `E` | Edit — pick a space, then click four new corners |
 | `R` | Delete — click a space to remove it |
 | `U` | Toggle universal vs. cars-only (uses `tracked_objects` when off) |
-| `S` | Save polygons to `data/parking_spaces.json` |
+| `S` | Atomically save both current config (including tracked classes/mode) and `data/parking_spaces.json` |
 | `C` | Clear interaction modes and tracking caches |
 | `Q` | Quit |
 
@@ -137,25 +149,33 @@ video_path = 'http://your-camera-ip/stream'
 
 ```json
 {
+  "video": null,
+  "model": null,
   "universal_detection": true,
   "occupancy_threshold": 0.6,
   "uncertainty_threshold": 0.3,
+  "confidence_threshold": 0.25,
   "uncertainty_time_threshold": 3.0,
   "frequent_detection_threshold": 10,
   "frequent_detection_window": 10.0,
-  "tracked_objects": [2, 67]
+  "tracked_objects": [2, 67],
+  "force_cpu": false,
+  "device": "auto"
 }
 ```
 
 | Field | Meaning |
 |--------|---------|
+| `video` | Video file, stream URL, camera index, or `null` when supplied by CLI |
+| `model` | YOLO weights path, or `null` for `models/yolov8n.pt` |
 | `universal_detection` | If `true`, use all detected classes; if `false`, only IDs in `tracked_objects` |
 | `occupancy_threshold` | Min overlap ratio (0–1) for **occupied** |
-| `uncertainty_threshold` | Lower bound for **uncertain** partial overlap |
-| `uncertainty_time_threshold` | Seconds in uncertainty before **probably occupied** |
-| `frequent_detection_threshold` | Hits needed inside the window for **frequent** state |
-| `frequent_detection_window` | Sliding window (seconds) for frequent hits |
-| `tracked_objects` | COCO class IDs when not in universal mode |
+| `uncertainty_threshold` | Lower bound for **uncertain** partial overlap; must not exceed occupancy threshold |
+| `confidence_threshold` | YOLO confidence filter (0–1) |
+| `uncertainty_time_threshold` | Positive seconds in uncertainty before **probably occupied** |
+| `frequent_detection_threshold` | Positive count of repeated partial-overlap entries required for **frequent** |
+| `frequent_detection_window` | Positive sliding window (seconds) for repeated entries |
+| `tracked_objects` | Non-negative integer COCO class IDs when not in universal mode |
 | `force_cpu` | Force CPU even if CUDA exists |
 | `device` | `"auto"`, `"cuda"`, or `"cpu"` |
 
@@ -167,13 +187,13 @@ video_path = 'http://your-camera-ip/stream'
 | Occupied | Red | Above occupancy threshold |
 | Uncertain | Yellow | Partial overlap, still stabilizing |
 | Probably occupied | Orange-red | Uncertain long enough |
-| Frequent | Magenta | Many partial hits in a short window |
+| Frequent | Magenta | Repeated entries into partial overlap within a short window |
 
 ## Requirements
 
-**Minimum:** Python 3.8+, 4 GB RAM, OpenCV-capable environment.
+**Minimum:** Python 3.10+, 4 GB RAM, OpenCV-capable environment.
 
-**Recommended:** Python 3.9+, 8 GB+ RAM, NVIDIA GPU with CUDA for real-time HD streams.
+**Recommended:** Python 3.11, 8 GB+ RAM, NVIDIA GPU with CUDA for real-time HD streams.
 
 ## Setup script
 

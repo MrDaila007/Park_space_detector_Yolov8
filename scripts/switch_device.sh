@@ -1,84 +1,63 @@
 #!/bin/bash
 
-# Parking Detector v2.0 - switch inference device (CPU/CUDA/auto)
-# Author: DanilaE
-# Version: 2.0
+set -euo pipefail
 
-echo "🔧 Parking Detector v2.0 - Device switch"
-echo "========================================"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+CONFIG_FILE="$PROJECT_ROOT/config/settings.json"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-# Argument check
-if [ $# -eq 0 ]; then
-    echo "Usage: $0 [cpu|cuda|auto]"
-    echo ""
-    echo "Modes:"
-    echo "  cpu  - Force CPU"
-    echo "  cuda - Force CUDA"
-    echo "  auto - Auto-detect (default)"
+if [[ $# -ne 1 || ! "$1" =~ ^(cpu|cuda|auto)$ ]]; then
+    echo "Usage: $0 [cpu|cuda|auto]" >&2
+    exit 2
+fi
+
+MODE="$1"
+
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    echo "Error: $PYTHON_BIN not found." >&2
     exit 1
 fi
 
-MODE=$1
-CONFIG_FILE="../config/settings.json"
-
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "❌ Configuration file not found: $CONFIG_FILE"
+if [[ ! -f "$CONFIG_FILE" || ! -r "$CONFIG_FILE" ]]; then
+    echo "Error: configuration file not found or unreadable: $CONFIG_FILE" >&2
     exit 1
 fi
 
-cp "$CONFIG_FILE" "${CONFIG_FILE}.backup"
-echo "💾 Backup saved: ${CONFIG_FILE}.backup"
+cp -- "$CONFIG_FILE" "$CONFIG_FILE.backup"
+echo "Backup saved: $CONFIG_FILE.backup"
 
-case $MODE in
-    "cpu")
-        echo "🖥️ Switching to CPU..."
-        python3 -c "
+"$PYTHON_BIN" - "$CONFIG_FILE" "$MODE" <<'PY'
 import json
-with open('$CONFIG_FILE', 'r') as f:
-    config = json.load(f)
-config['force_cpu'] = True
-config['device'] = 'cpu'
-with open('$CONFIG_FILE', 'w') as f:
-    json.dump(config, f, indent=2)
-print('✅ Configuration updated for CPU')
-"
-        ;;
-    "cuda")
-        echo "🎮 Switching to CUDA..."
-        python3 -c "
-import json
-with open('$CONFIG_FILE', 'r') as f:
-    config = json.load(f)
-config['force_cpu'] = False
-config['device'] = 'cuda'
-with open('$CONFIG_FILE', 'w') as f:
-    json.dump(config, f, indent=2)
-print('✅ Configuration updated for CUDA')
-"
-        ;;
-    "auto")
-        echo "🤖 Switching to auto mode..."
-        python3 -c "
-import json
-with open('$CONFIG_FILE', 'r') as f:
-    config = json.load(f)
-config['force_cpu'] = False
-config['device'] = 'auto'
-with open('$CONFIG_FILE', 'w') as f:
-    json.dump(config, f, indent=2)
-print('✅ Configuration updated for auto device selection')
-"
-        ;;
-    *)
-        echo "❌ Unknown mode: $MODE"
-        echo "Valid modes: cpu, cuda, auto"
-        exit 1
-        ;;
-esac
+import os
+import sys
+import tempfile
 
-echo ""
-echo "🎉 Done!"
-echo "📋 Current settings:"
-cat "$CONFIG_FILE" | grep -E "(force_cpu|device)"
-echo ""
-echo "🚀 Run: cd ../src && python3 parking_detector.py"
+path, mode = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as stream:
+    config = json.load(stream)
+if not isinstance(config, dict):
+    raise ValueError("Configuration must be a JSON object")
+
+config["force_cpu"] = mode == "cpu"
+config["device"] = mode
+directory = os.path.dirname(os.path.abspath(path))
+descriptor, temporary_path = tempfile.mkstemp(dir=directory, prefix=".settings.", suffix=".tmp")
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(config, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary_path, path)
+except Exception:
+    try:
+        os.unlink(temporary_path)
+    except FileNotFoundError:
+        pass
+    raise
+
+print(f"Device set to {mode}; force_cpu={str(config['force_cpu']).lower()}")
+PY
+
+echo "Run: $PYTHON_BIN $PROJECT_ROOT/src/parking_detector.py --video /path/to/video.mp4"
