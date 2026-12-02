@@ -4,6 +4,8 @@ import math
 import os
 import tempfile
 
+from parking_geometry import filter_valid_parking_spaces
+
 
 DEFAULT_CONFIG = {
     "video": None,
@@ -56,11 +58,15 @@ def save_parking_spaces(spaces, file):
 def load_parking_spaces(file):
     try:
         with open(file, "r", encoding="utf-8") as stream:
-            return json.load(stream)
+            spaces = json.load(stream)
     except FileNotFoundError:
         return []
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ConfigError(f"Invalid parking spaces JSON in {file}: {exc}") from exc
+
+    if not isinstance(spaces, list):
+        raise ConfigError(f"Parking spaces JSON in {file} must be a list")
+    return filter_valid_parking_spaces(spaces)
 
 
 def save_config(config, file):

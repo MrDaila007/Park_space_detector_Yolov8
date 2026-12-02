@@ -171,13 +171,19 @@ def main(argv=None):
         controller = InteractionController(parking_spaces, tracked_objects)
         state_manager = ParkingStateManager()
 
+        def handle_mouse(event, x, y, flags, param):
+            previous_ids = set(controller.space_ids)
+            controller.draw_parking_space(event, x, y, flags, param)
+            for removed_id in previous_ids.difference(controller.space_ids):
+                state_manager.remove_space(removed_id)
+
         reader = VideoReader(video_source)
         if not reader.open():
             print(f"Failed to open video source: {video_source}", file=sys.stderr)
             return 1
 
         cv2.namedWindow("Parking Detection")
-        cv2.setMouseCallback("Parking Detection", controller.draw_parking_space)
+        cv2.setMouseCallback("Parking Detection", handle_mouse)
 
         while True:
             ret, frame = reader.read()
@@ -214,13 +220,15 @@ def main(argv=None):
                     state_manager.occupied_time_tracking,
                     frequent_detection_threshold,
                     frequent_detection_window,
+                    controller.space_ids,
                 )
 
                 for i, space in enumerate(controller.parking_spaces):
+                    space_id = controller.space_ids[i]
                     if len(space) == 4:
                         pts = np.array(space, np.int32).reshape((-1, 1, 2))
 
-                        if controller.edit_mode and i == controller.editing_space_index:
+                        if controller.edit_mode and space_id == controller.editing_space_id:
                             color = (255, 0, 255)
                             label = "EDITING"
                         elif controller.delete_mode:
@@ -229,16 +237,16 @@ def main(argv=None):
                         else:
                             if space_states[i] == "occupied":
                                 color = (0, 0, 255)
-                                if i in state_manager.occupied_time_tracking:
-                                    current_occupied_time = state_manager.clock() - state_manager.occupied_time_tracking[i]["occupied_start_time"]
-                                    total_occupied_time = state_manager.occupied_time_tracking[i]["total_occupied_time"] + current_occupied_time
+                                if space_id in state_manager.occupied_time_tracking:
+                                    current_occupied_time = state_manager.clock() - state_manager.occupied_time_tracking[space_id]["occupied_start_time"]
+                                    total_occupied_time = state_manager.occupied_time_tracking[space_id]["total_occupied_time"] + current_occupied_time
                                     label = f"Occupied ({format_time(total_occupied_time)})"
                                 else:
                                     label = "Occupied"
                             elif space_states[i] == "frequent_detection":
                                 color = (255, 0, 255)
-                                if i in state_manager.detection_history:
-                                    detections_count = len(state_manager.detection_history[i])
+                                if space_id in state_manager.detection_history:
+                                    detections_count = len(state_manager.detection_history[space_id])
                                     label = f"Frequent ({detections_count})"
                                 else:
                                     label = "Frequent Detection"
@@ -247,16 +255,16 @@ def main(argv=None):
                                 label = "Probably Occupied"
                             elif space_states[i] == "uncertain":
                                 color = (0, 255, 255)
-                                if i in state_manager.uncertainty_tracking:
-                                    time_in_uncertainty = state_manager.clock() - state_manager.uncertainty_tracking[i]["start_time"]
+                                if space_id in state_manager.uncertainty_tracking:
+                                    time_in_uncertainty = state_manager.clock() - state_manager.uncertainty_tracking[space_id]["start_time"]
                                     label = f"Uncertain ({time_in_uncertainty:.1f}s)"
                                 else:
                                     label = "Uncertain"
                             else:
                                 color = (0, 255, 0)
-                                if i in state_manager.free_time_tracking:
-                                    current_free_time = state_manager.clock() - state_manager.free_time_tracking[i]["free_start_time"]
-                                    total_free_time = state_manager.free_time_tracking[i]["total_free_time"] + current_free_time
+                                if space_id in state_manager.free_time_tracking:
+                                    current_free_time = state_manager.clock() - state_manager.free_time_tracking[space_id]["free_start_time"]
+                                    total_free_time = state_manager.free_time_tracking[space_id]["total_free_time"] + current_free_time
                                     label = f"Free ({format_time(total_free_time)})"
                                 else:
                                     label = "Free"
@@ -338,16 +346,17 @@ def main(argv=None):
                 )
 
                 current_time = state_manager.clock()
+                states_by_id = dict(zip(controller.space_ids, space_states))
                 free_times = []
                 occupied_times = []
 
-                for space_idx, tracking_data in state_manager.free_time_tracking.items():
-                    if space_idx < len(space_states) and space_states[space_idx] == "free":
+                for space_id, tracking_data in state_manager.free_time_tracking.items():
+                    if states_by_id.get(space_id) == "free":
                         current_free_time = current_time - tracking_data["free_start_time"]
                         free_times.append(tracking_data["total_free_time"] + current_free_time)
 
-                for space_idx, tracking_data in state_manager.occupied_time_tracking.items():
-                    if space_idx < len(space_states) and space_states[space_idx] == "occupied":
+                for space_id, tracking_data in state_manager.occupied_time_tracking.items():
+                    if states_by_id.get(space_id) == "occupied":
                         current_occupied_time = current_time - tracking_data["occupied_start_time"]
                         occupied_times.append(tracking_data["total_occupied_time"] + current_occupied_time)
 
@@ -388,7 +397,7 @@ def main(argv=None):
             cv2.imshow("Parking Detection", frame)
             cv2.setMouseCallback(
                 "Parking Detection",
-                controller.draw_parking_space,
+                handle_mouse,
                 param={"detections": detections},
             )
 

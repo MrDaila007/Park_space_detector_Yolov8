@@ -50,9 +50,17 @@ Parking Detector v2.0 is a computer vision application for monitoring parking sp
                        └─────────────────┘
 ```
 
+### Modules
+
+- `parking_detector.py` — CLI, YOLO inference, video lifecycle, and OpenCV rendering
+- `parking_geometry.py` — convex-polygon validation and detection overlap
+- `parking_state.py` — UUID-keyed occupancy states, repeated-entry history, and monotonic timers
+- `parking_interaction.py` — parking-space UUIDs and create/edit/delete mouse modes
+- `parking_config.py` — validated settings and atomic JSON persistence
+
 ### Frame loop
 
-1. **Grab frame** from `cv2.VideoCapture`
+1. **Grab frame** through `VideoReader` (`cv2.VideoCapture` internally)
 2. **Detect objects** with YOLO
 3. **Filter classes** when `universal_detection` is false
 4. **Intersect** each detection box with each parking polygon (`cv2.intersectConvexConvex`)
@@ -120,6 +128,8 @@ Files loop at EOF. Camera/network sources do not seek to frame zero: read/open f
 2. Click four corners for each parking polygon.
 3. Press `S` to atomically save both `data/parking_spaces.json` and the active config.
 
+Only finite, non-degenerate convex quadrilaterals are accepted. Invalid saved polygons are skipped with a warning; invalid new polygons are not added.
+
 ### Edit spaces
 
 1. Press `E`.
@@ -156,14 +166,14 @@ format_time(3600)    # "1.0h"
 format_time(90000)   # "1d 1.0h"
 ```
 
-### `check_frequent_detections(space_idx, current_time, threshold, window)`
+### `check_frequent_detections(space_id, current_time, threshold, window)`
 
-Returns whether a space has accumulated enough repeated entries into the partial-overlap band inside the sliding window.
+Low-level timestamp counter used by the compatibility API. `ParkingStateManager` calls this transition logic only when a space enters the partial-overlap band; continuous partial overlap does not add hits. Event timestamps remain across exits until they leave the sliding window.
 
 **Parameters**
 
-- `space_idx` (int): parking space index
-- `current_time` (float): current time (e.g. `time.time()`)
+- `space_id` (str | int): stable runtime space identifier (UUID in the application)
+- `current_time` (float): current monotonic timestamp
 - `threshold` (int): minimum hit count
 - `window` (float): window length in seconds
 
@@ -189,6 +199,7 @@ Core occupancy classification for all polygons in one frame.
 - `occupied_time_tracking` (dict): mutable occupied-time stats
 - `frequent_detection_threshold` (int): required repeated partial-overlap entries
 - `frequent_detection_window` (float): window for those entries (seconds)
+- `space_ids` (optional list): stable identifiers corresponding to `parking_spaces`; the application supplies UUIDs, while the compatibility default uses list indices
 
 **Returns**
 

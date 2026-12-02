@@ -20,7 +20,11 @@ A computer vision app for real-time parking space monitoring. It uses YOLOv8 (Ul
 ```
 Park_space_detector_Yolov8/
 ├── src/
-│   └── parking_detector.py      # Main application
+│   ├── parking_detector.py      # CLI, YOLO, video loop, and visualization
+│   ├── parking_geometry.py      # Polygon validation and overlap calculation
+│   ├── parking_state.py         # Occupancy transitions and timers
+│   ├── parking_interaction.py   # UUID-based spaces and mouse modes
+│   └── parking_config.py        # Validated, atomic JSON persistence
 ├── config/
 │   └── settings.json            # Runtime settings
 ├── data/
@@ -144,6 +148,8 @@ Use `0` for a camera or `"rtsp://camera/stream"` for a network stream. A `null` 
 2. **Edit (`E`)** — click inside a space to select it, then place four corners again.
 3. **Delete (`R`)** — click inside a space to delete it.
 4. **Debug (`D`)** — all detections drawn; click a box to track that class in debug-driven workflows.
+
+Only finite, non-degenerate convex quadrilaterals are accepted. Invalid saved polygons are skipped with a warning; invalid edits leave the original coordinates unchanged.
 
 ## Configuration (`config/settings.json`)
 

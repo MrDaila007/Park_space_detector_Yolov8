@@ -1,15 +1,25 @@
 from dataclasses import dataclass
 import uuid
+import warnings
 
 import cv2
 
-from parking_geometry import point_in_polygon
+from parking_geometry import ParkingSpaceValidationError, point_in_polygon, validate_parking_space
 
 
 @dataclass
 class ParkingSpace:
     id: str
     points: list
+
+
+def _valid_new_points(points):
+    try:
+        validate_parking_space(points)
+    except ParkingSpaceValidationError as exc:
+        warnings.warn(f"Invalid parking space: {exc}", UserWarning, stacklevel=3)
+        return False
+    return True
 
 
 class InteractionController:
@@ -71,8 +81,9 @@ class InteractionController:
                         space = next(
                             item for item in self.spaces if item.id == self.editing_space_id
                         )
-                        space.points = self.current_parking_space.copy()
-                        print(f"Space {space.id} updated")
+                        if _valid_new_points(self.current_parking_space):
+                            space.points = self.current_parking_space.copy()
+                            print(f"Space {space.id} updated")
                         self.current_parking_space = []
                         self.editing_space_index = -1
                         self.editing_space_id = None
@@ -81,11 +92,12 @@ class InteractionController:
                 if len(self.current_parking_space) < 4:
                     self.current_parking_space.append((x, y))
                 if len(self.current_parking_space) == 4:
-                    space = ParkingSpace(
-                        id=str(uuid.uuid4()), points=self.current_parking_space.copy()
-                    )
-                    self.spaces.append(space)
-                    print(f"Space {space.id} created")
+                    if _valid_new_points(self.current_parking_space):
+                        space = ParkingSpace(
+                            id=str(uuid.uuid4()), points=self.current_parking_space.copy()
+                        )
+                        self.spaces.append(space)
+                        print(f"Space {space.id} created")
                     self.current_parking_space = []
 
     def toggle_mode(self, mode):

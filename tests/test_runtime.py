@@ -346,3 +346,97 @@ def test_save_key_writes_current_config_and_spaces(monkeypatch, tmp_path):
     assert controllers[0].parking_spaces == json.loads(json.dumps(spaces))
     assert capture.released
     assert destroyed == [True]
+
+
+def test_load_parking_spaces_skips_only_invalid_polygons(tmp_path):
+    path = tmp_path / "spaces.json"
+    valid = [[0, 0], [10, 0], [10, 10], [0, 10]]
+    invalid = [[20, 20], [30, 30], [20, 30], [30, 20]]
+    path.write_text(json.dumps([valid, invalid]), encoding="utf-8")
+
+    with pytest.warns(UserWarning, match="Skipping invalid parking space 1"):
+        assert pc.load_parking_spaces(path) == [valid]
+
+
+def test_load_parking_spaces_rejects_non_list_json(tmp_path):
+    path = tmp_path / "spaces.json"
+    path.write_text('{"spaces": []}', encoding="utf-8")
+
+    with pytest.raises(pc.ConfigError, match="must be a list"):
+        pc.load_parking_spaces(path)
+
+
+def test_main_tracks_spaces_by_uuid(monkeypatch, tmp_path):
+    config_path = tmp_path / "settings.json"
+    write_config(config_path, video="video.mp4")
+    capture = FakeCapture([(True, np.zeros((2, 2, 3), dtype=np.uint8))])
+    parking_file, _ = patch_runtime(monkeypatch, tmp_path, capture, [ord("q")])
+    pc.save_parking_spaces([[[0, 0], [10, 0], [10, 10], [0, 10]]], parking_file)
+    controllers = []
+    managers = []
+    original_controller = pd.InteractionController
+    original_manager = pd.ParkingStateManager
+
+    def controller_factory(spaces, tracked_objects):
+        controller = original_controller(spaces, tracked_objects)
+        controllers.append(controller)
+        return controller
+
+    def manager_factory():
+        manager = original_manager()
+        managers.append(manager)
+        return manager
+
+    monkeypatch.setattr(pd, "InteractionController", controller_factory)
+    monkeypatch.setattr(pd, "ParkingStateManager", manager_factory)
+
+    assert pd.main(["--config", str(config_path)]) == 0
+    assert list(managers[0].free_time_tracking) == controllers[0].space_ids
+    assert 0 not in managers[0].free_time_tracking
+
+
+def test_mouse_deletion_removes_only_deleted_uuid_state(monkeypatch, tmp_path):
+    config_path = tmp_path / "settings.json"
+    write_config(config_path, video="video.mp4")
+    capture = FakeCapture([(True, np.zeros((2, 2, 3), dtype=np.uint8))])
+    parking_file, _ = patch_runtime(monkeypatch, tmp_path, capture, [])
+    spaces = [
+        [[0, 0], [10, 0], [10, 10], [0, 10]],
+        [[20, 20], [30, 20], [30, 30], [20, 30]],
+    ]
+    pc.save_parking_spaces(spaces, parking_file)
+    controllers = []
+    managers = []
+    callbacks = []
+    original_controller = pd.InteractionController
+    original_manager = pd.ParkingStateManager
+
+    def controller_factory(raw_spaces, tracked_objects):
+        controller = original_controller(raw_spaces, tracked_objects)
+        controller.toggle_mode("delete")
+        controllers.append(controller)
+        return controller
+
+    def manager_factory():
+        manager = original_manager()
+        managers.append(manager)
+        return manager
+
+    monkeypatch.setattr(pd, "InteractionController", controller_factory)
+    monkeypatch.setattr(pd, "ParkingStateManager", manager_factory)
+    monkeypatch.setattr(
+        pd.cv2,
+        "setMouseCallback",
+        lambda name, callback, param=None: callbacks.append((callback, param)),
+    )
+
+    def delete_second_space(delay):
+        callback, param = callbacks[-1]
+        callback(pd.cv2.EVENT_LBUTTONDOWN, 25, 25, 0, param)
+        return ord("q")
+
+    monkeypatch.setattr(pd.cv2, "waitKey", delete_second_space)
+
+    assert pd.main(["--config", str(config_path)]) == 0
+    assert len(controllers[0].space_ids) == 1
+    assert list(managers[0].free_time_tracking) == controllers[0].space_ids

@@ -152,3 +152,31 @@ def test_detection_style_preserves_confidence_and_converts_coordinates():
     assert all(type(value) is int for value in coordinates)
     assert label == "car 0.88"
     assert color == (255, 255, 0)
+
+
+def test_invalid_new_space_is_rejected():
+    controller = InteractionController()
+    self_intersecting = [(0, 0), (10, 10), (0, 10), (10, 0)]
+
+    with pytest.warns(UserWarning, match="Invalid parking space"):
+        for x, y in self_intersecting:
+            click(controller, x, y)
+
+    assert controller.parking_spaces == []
+    assert controller.current_parking_space == []
+
+
+def test_invalid_edit_preserves_original_space():
+    original = square(0, 0)
+    controller = InteractionController([original])
+    space_id = controller.space_ids[0]
+    controller.toggle_mode("edit")
+    click(controller, 5, 5)
+
+    with pytest.warns(UserWarning, match="Invalid parking space"):
+        for point in [(100, 100), (110, 110), (100, 110), (110, 100)]:
+            click(controller, *point)
+
+    assert controller.parking_spaces == [original]
+    assert controller.space_ids == [space_id]
+    assert controller.editing_space_id is None
